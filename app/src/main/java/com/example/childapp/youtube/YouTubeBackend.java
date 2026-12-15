@@ -88,17 +88,17 @@ public final class YouTubeBackend {
     private YouTubeBackend() {}
 
     public static void init() {
-        if (appContextRef != null) {
-            ensureInitialized(appContextRef);
-        }
+        ensureInitialized(appContextRef);
     }
 
     public static void init(@NonNull Context context) {
         ensureInitialized(context);
     }
 
-    public static synchronized OkHttpClient getHttpClient(@NonNull Context context) {
-        appContextRef = context.getApplicationContext();
+    public static synchronized OkHttpClient getHttpClient(@Nullable Context context) {
+        if (context != null) {
+            appContextRef = context.getApplicationContext();
+        }
         if (sharedClient != null) return sharedClient;
 
         Dns resilientDns = hostname -> {
@@ -126,18 +126,23 @@ public final class YouTubeBackend {
                 .retryOnConnectionFailure(true);
 
         try {
-            File cacheDir = new File(appContextRef.getCacheDir(), "yt_okhttp_cache");
-            if (!cacheDir.exists()) cacheDir.mkdirs();
-            builder.cache(new Cache(cacheDir, 25L * 1024L * 1024L));
+            if (appContextRef != null) {
+                File cacheDir = new File(appContextRef.getCacheDir(), "yt_okhttp_cache");
+                if (!cacheDir.exists()) cacheDir.mkdirs();
+                builder.cache(new Cache(cacheDir, 25L * 1024L * 1024L));
+            }
         } catch (Throwable ignored) {}
 
         sharedClient = builder.build();
         return sharedClient;
     }
 
-    public static synchronized void ensureInitialized(@NonNull Context context) {
-        appContextRef = context.getApplicationContext();
-        if (initialized) return;
+    public static synchronized void ensureInitialized(@Nullable Context context) {
+        if (context != null) {
+            appContextRef = context.getApplicationContext();
+        }
+        if (initialized && NewPipe.getDownloader() != null) return;
+
         final OkHttpClient client = getHttpClient(appContextRef);
         NewPipe.init(new org.schabi.newpipe.extractor.downloader.Downloader() {
             @Override
@@ -304,7 +309,7 @@ public final class YouTubeBackend {
 
     public static FeedPageResult fetchHomeFeed(@Nullable String category, @Nullable List<VideoItem> history, int pageIdx)
             throws IOException, ExtractionException {
-        if (appContextRef != null) ensureInitialized(appContextRef);
+        ensureInitialized(appContextRef);
         if (!TextUtils.isEmpty(category) && !"Trending".equalsIgnoreCase(category) && !"Home".equalsIgnoreCase(category)) {
             return searchVideosPage(category);
         }
@@ -324,7 +329,7 @@ public final class YouTubeBackend {
     }
 
     public static FeedPageResult searchVideosPage(@NonNull String query) throws IOException, ExtractionException {
-        if (appContextRef != null) ensureInitialized(appContextRef);
+        ensureInitialized(appContextRef);
         StreamingService yt = ServiceList.YouTube;
         SearchQueryHandlerFactory sf = yt.getSearchQHFactory();
         SearchQueryHandler sqh = sf.fromQuery(query);
@@ -346,7 +351,7 @@ public final class YouTubeBackend {
         if (nextPage == null) {
             return createFeedPageResultFlexible(Collections.emptyList(), null, qh);
         }
-        if (appContextRef != null) ensureInitialized(appContextRef);
+        ensureInitialized(appContextRef);
         StreamingService yt = ServiceList.YouTube;
         List<VideoItem> out = new ArrayList<>();
         Page next = null;
@@ -409,9 +414,6 @@ public final class YouTubeBackend {
 
     @Nullable
     public static StreamBundle loadStreamBundle(@NonNull String videoIdOrUrl) throws IOException, ExtractionException {
-        if (appContextRef == null) {
-            throw new IOException("Context not initialized");
-        }
         ensureInitialized(appContextRef);
         String url = videoIdOrUrl.startsWith("http")
                 ? videoIdOrUrl
@@ -554,12 +556,12 @@ public final class YouTubeBackend {
         if (TextUtils.isEmpty(videoIdOrUrl)) return;
         PRELOAD_EXECUTOR.execute(() -> {
             try {
-                if (sharedClient == null) return;
+                ensureInitialized(appContextRef);
                 String url = videoIdOrUrl.startsWith("http")
                         ? videoIdOrUrl
                         : "https://www.youtube.com/watch?v=" + videoIdOrUrl;
                 Request req = new Request.Builder().url(url).head().build();
-                try (Response ignored = sharedClient.newCall(req).execute()) {}
+                try (Response ignored = getHttpClient(appContextRef).newCall(req).execute()) {}
             } catch (Throwable ignored) {}
         });
     }
