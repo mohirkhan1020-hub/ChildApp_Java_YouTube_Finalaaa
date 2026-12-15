@@ -20,6 +20,7 @@ import com.example.childapp.youtube.YouTubeModels.SubtitleCue;
 import com.example.childapp.youtube.YouTubeModels.VideoItem;
 
 import org.json.JSONArray;
+import org.schabi.newpipe.extractor.Image;
 import org.schabi.newpipe.extractor.ListExtractor;
 import org.schabi.newpipe.extractor.NewPipe;
 import org.schabi.newpipe.extractor.Page;
@@ -47,6 +48,7 @@ import java.lang.reflect.Field;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -213,6 +215,42 @@ public final class YouTubeBackend {
         return s;
     }
 
+    private static String pickBestThumbnailUrl(@Nullable List<Image> imgs, @NonNull String videoId) {
+        if (imgs != null && !imgs.isEmpty()) {
+            String chosen = null;
+            for (int i = imgs.size() - 1; i >= 0; i--) {
+                Image img = imgs.get(i);
+                if (img != null && !TextUtils.isEmpty(img.getUrl())) {
+                    String u = img.getUrl();
+                    if (u.contains("hqdefault") || u.contains("mqdefault") || u.contains("maxresdefault")) {
+                        return u;
+                    }
+                    if (chosen == null) chosen = u;
+                }
+            }
+            if (!TextUtils.isEmpty(chosen)) return chosen;
+        }
+        if (!TextUtils.isEmpty(videoId) && !videoId.startsWith("http")) {
+            return "https://i.ytimg.com/vi/" + videoId + "/hqdefault.jpg";
+        }
+        return "";
+    }
+
+    private static String formatDateWrapper(@Nullable StreamInfoItem item) {
+        if (item == null || item.getUploadDate() == null) return "";
+        try {
+            String textual = item.getUploadDate().textualUploadDate();
+            if (!TextUtils.isEmpty(textual)) return textual;
+        } catch (Throwable ignored) {}
+        try {
+            if (item.getUploadDate().date() != null) {
+                SimpleDateFormat sdf = new SimpleDateFormat("dd MMM yyyy", Locale.US);
+                return sdf.format(item.getUploadDate().date().getTime());
+            }
+        } catch (Throwable ignored) {}
+        return "";
+    }
+
     private static VideoItem createVideoItemFlexible(
             String id, String title, String uploader, String url,
             String thumb, long dur, long views, String upDate
@@ -292,25 +330,20 @@ public final class YouTubeBackend {
         String url = item.getUrl() != null ? item.getUrl() : "";
         String id = extractYouTubeVideoId(url);
         if (TextUtils.isEmpty(id)) id = url;
-        String title = item.getName() != null ? item.getName() : "YouTube Video";
-        String uploader = item.getUploaderName() != null ? item.getUploaderName() : "";
-        String thumb = (!item.getThumbnails().isEmpty() && item.getThumbnails().get(0).getUrl() != null)
-                ? item.getThumbnails().get(0).getUrl() : "";
+        String title = !TextUtils.isEmpty(item.getName()) ? item.getName() : "YouTube Video";
+        String uploader = !TextUtils.isEmpty(item.getUploaderName()) ? item.getUploaderName() : "YouTube Channel";
+        String thumb = pickBestThumbnailUrl(item.getThumbnails(), id);
         long dur = Math.max(0L, item.getDuration());
         long views = Math.max(0L, item.getViewCount());
-        String upDate = "";
-        try {
-            if (item.getUploadDate() != null && item.getUploadDate().date() != null) {
-                upDate = item.getUploadDate().date().toString();
-            }
-        } catch (Throwable ignored) {}
+        String upDate = formatDateWrapper(item);
         return createVideoItemFlexible(id, title, uploader, url, thumb, dur, views, upDate);
     }
 
     public static FeedPageResult fetchHomeFeed(@Nullable String category, @Nullable List<VideoItem> history, int pageIdx)
             throws IOException, ExtractionException {
         ensureInitialized(appContextRef);
-        if (!TextUtils.isEmpty(category) && !"Trending".equalsIgnoreCase(category) && !"Home".equalsIgnoreCase(category)) {
+        if (!TextUtils.isEmpty(category) && !"For You".equalsIgnoreCase(category)
+                && !"Trending".equalsIgnoreCase(category) && !"Home".equalsIgnoreCase(category)) {
             return searchVideosPage(category);
         }
         StreamingService yt = ServiceList.YouTube;
@@ -592,7 +625,9 @@ public final class YouTubeBackend {
 
     public static String formatUploadDate(@Nullable String rawDate) {
         if (TextUtils.isEmpty(rawDate)) return "";
-        return rawDate.trim();
+        String trimmed = rawDate.trim();
+        if (trimmed.startsWith("java.util.GregorianCalendar")) return "";
+        return trimmed;
     }
 
     public static String startSystemDownload(@NonNull Context context, @Nullable String url, @Nullable String title, @NonNull String ext) {
