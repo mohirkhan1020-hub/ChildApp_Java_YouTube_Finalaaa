@@ -13,14 +13,18 @@ import android.text.TextUtils;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.example.childapp.utils.VpnResilientNetwork;
 import com.example.childapp.youtube.YouTubeModels.FeedPageResult;
+import com.example.childapp.youtube.YouTubeModels.QualityOption;
 import com.example.childapp.youtube.YouTubeModels.SponsorSegment;
 import com.example.childapp.youtube.YouTubeModels.StreamBundle;
 import com.example.childapp.youtube.YouTubeModels.SubtitleCue;
+import com.example.childapp.youtube.YouTubeModels.SubtitleOption;
 import com.example.childapp.youtube.YouTubeModels.VideoItem;
 
 import org.json.JSONArray;
 import org.schabi.newpipe.extractor.Image;
+import org.schabi.newpipe.extractor.InfoItem;
 import org.schabi.newpipe.extractor.ListExtractor;
 import org.schabi.newpipe.extractor.NewPipe;
 import org.schabi.newpipe.extractor.Page;
@@ -43,8 +47,6 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
-import java.lang.reflect.Constructor;
-import java.lang.reflect.Field;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
@@ -52,6 +54,7 @@ import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -71,7 +74,7 @@ import okhttp3.Response;
 public final class YouTubeBackend {
 
     public interface ProgressCallback {
-        void onProgress(String msg, int percent);
+        void onProgress(String msg, float progress);
     }
 
     public interface SuccessCallback {
@@ -101,6 +104,14 @@ public final class YouTubeBackend {
         if (context != null) {
             appContextRef = context.getApplicationContext();
         }
+        try {
+            OkHttpClient vpnClient = VpnResilientNetwork.getSharedClient();
+            if (vpnClient != null) {
+                sharedClient = vpnClient;
+                return sharedClient;
+            }
+        } catch (Throwable ignored) {}
+
         if (sharedClient != null) return sharedClient;
 
         Dns resilientDns = hostname -> {
@@ -123,7 +134,7 @@ public final class YouTubeBackend {
         OkHttpClient.Builder builder = new OkHttpClient.Builder()
                 .dns(resilientDns)
                 .connectTimeout(15, TimeUnit.SECONDS)
-                .readTimeout(20, TimeUnit.SECONDS)
+                .readTimeout(25, TimeUnit.SECONDS)
                 .writeTimeout(15, TimeUnit.SECONDS)
                 .retryOnConnectionFailure(true);
 
@@ -236,6 +247,17 @@ public final class YouTubeBackend {
         return "";
     }
 
+    private static String pickAvatarUrl(@Nullable List<Image> imgs) {
+        if (imgs == null || imgs.isEmpty()) return "";
+        for (int i = imgs.size() - 1; i >= 0; i--) {
+            Image img = imgs.get(i);
+            if (img != null && !TextUtils.isEmpty(img.getUrl())) {
+                return img.getUrl();
+            }
+        }
+        return "";
+    }
+
     private static String formatDateWrapper(@Nullable StreamInfoItem item) {
         if (item == null || item.getUploadDate() == null) return "";
         try {
@@ -247,92 +269,21 @@ public final class YouTubeBackend {
         return "";
     }
 
-    private static VideoItem createVideoItemFlexible(
-            String id, String title, String uploader, String url,
-            String thumb, long dur, long views, String upDate
-    ) {
-        try {
-            for (Constructor<?> ctor : VideoItem.class.getDeclaredConstructors()) {
-                ctor.setAccessible(true);
-                Class<?>[] p = ctor.getParameterTypes();
-                if (p.length == 8 && p[0] == String.class && p[5] == long.class && p[6] == long.class && p[7] == String.class) {
-                    return (VideoItem) ctor.newInstance(id, title, uploader, url, thumb, dur, views, upDate);
-                }
-                if (p.length == 10) {
-                    return (VideoItem) ctor.newInstance(id, title, uploader, "", url, thumb, dur, views, upDate, 0L);
-                }
-            }
-        } catch (Throwable ignored) {}
-        return null;
-    }
-
-    private static FeedPageResult createFeedPageResultFlexible(
-            List<VideoItem> items, @Nullable Page nextPage, @Nullable SearchQueryHandler qh
-    ) {
-        try {
-            for (Constructor<?> ctor : FeedPageResult.class.getDeclaredConstructors()) {
-                ctor.setAccessible(true);
-                Class<?>[] p = ctor.getParameterTypes();
-                if (p.length == 3) {
-                    Object a1 = (p[1] == Page.class) ? nextPage : qh;
-                    Object a2 = (p[2] == Page.class) ? nextPage : qh;
-                    if (p[1] == p[2]) {
-                        a1 = nextPage;
-                        a2 = qh;
-                    }
-                    return (FeedPageResult) ctor.newInstance(items, a1, a2);
-                }
-            }
-        } catch (Throwable ignored) {}
-        return null;
-    }
-
-    private static StreamBundle createStreamBundleFlexible(
-            String id, String title, String uploader, String videoUrl,
-            String audioUrl, String bestMuxedUrl, String bestAudioM4aUrl,
-            String description, List<SubtitlesStream> rawSubs
-    ) {
-        try {
-            for (Constructor<?> ctor : StreamBundle.class.getDeclaredConstructors()) {
-                ctor.setAccessible(true);
-                Class<?>[] p = ctor.getParameterTypes();
-                Object[] args = new Object[p.length];
-                for (int i = 0; i < p.length; i++) {
-                    if (p[i] == String.class) {
-                        if (i == 0) args[i] = id;
-                        else if (i == 1) args[i] = title;
-                        else if (i == 2) args[i] = uploader;
-                        else if (i == 3) args[i] = videoUrl;
-                        else if (i == 4) args[i] = audioUrl;
-                        else if (i == 5) args[i] = bestMuxedUrl;
-                        else if (i == 6) args[i] = bestAudioM4aUrl;
-                        else args[i] = description;
-                    } else if (List.class.isAssignableFrom(p[i])) {
-                        args[i] = rawSubs != null ? rawSubs : Collections.emptyList();
-                    } else if (p[i] == long.class) {
-                        args[i] = 0L;
-                    } else if (p[i] == boolean.class) {
-                        args[i] = false;
-                    }
-                }
-                return (StreamBundle) ctor.newInstance(args);
-            }
-        } catch (Throwable ignored) {}
-        return null;
-    }
-
-    @Nullable
     private static VideoItem mapStreamItem(StreamInfoItem item) {
-        String url = item.getUrl() != null ? item.getUrl() : "";
-        String id = extractYouTubeVideoId(url);
-        if (TextUtils.isEmpty(id)) id = url;
+        String rawUrl = item.getUrl() != null ? item.getUrl() : "";
+        String id = extractYouTubeVideoId(rawUrl);
+        if (TextUtils.isEmpty(id)) id = rawUrl;
+        String url = !TextUtils.isEmpty(id) && !rawUrl.startsWith("http")
+                ? "https://www.youtube.com/watch?v=" + id
+                : rawUrl;
         String title = !TextUtils.isEmpty(item.getName()) ? item.getName() : "YouTube Video";
-        String uploader = !TextUtils.isEmpty(item.getUploaderName()) ? item.getUploaderName() : "YouTube Channel";
+        String channel = !TextUtils.isEmpty(item.getUploaderName()) ? item.getUploaderName() : "YouTube";
         String thumb = pickBestThumbnailUrl(item.getThumbnails(), id);
+        String avatar = pickAvatarUrl(item.getUploaderAvatars());
         long dur = Math.max(0L, item.getDuration());
         long views = Math.max(0L, item.getViewCount());
-        String upDate = formatDateWrapper(item);
-        return createVideoItemFlexible(id, title, uploader, url, thumb, dur, views, upDate);
+        String dateStr = formatDateWrapper(item);
+        return new VideoItem(id, url, title, channel, thumb, avatar, dur, views, dateStr, 0L);
     }
 
     public static FeedPageResult fetchHomeFeed(@Nullable String category, @Nullable List<VideoItem> history, int pageIdx)
@@ -340,7 +291,8 @@ public final class YouTubeBackend {
         ensureInitialized(appContextRef);
         if (!TextUtils.isEmpty(category) && !"For You".equalsIgnoreCase(category)
                 && !"Trending".equalsIgnoreCase(category) && !"Home".equalsIgnoreCase(category)) {
-            return searchVideosPage(category);
+            String query = pageIdx > 0 ? (category + " popular") : category;
+            return searchVideosPage(query);
         }
         StreamingService yt = ServiceList.YouTube;
         org.schabi.newpipe.extractor.kiosk.KioskExtractor<?> extractor =
@@ -350,11 +302,10 @@ public final class YouTubeBackend {
         List<VideoItem> out = new ArrayList<>();
         for (Object obj : rawPage.getItems()) {
             if (obj instanceof StreamInfoItem) {
-                VideoItem vi = mapStreamItem((StreamInfoItem) obj);
-                if (vi != null) out.add(vi);
+                out.add(mapStreamItem((StreamInfoItem) obj));
             }
         }
-        return createFeedPageResultFlexible(out, rawPage.getNextPage(), null);
+        return new FeedPageResult(out, null, rawPage.getNextPage());
     }
 
     public static FeedPageResult searchVideosPage(@NonNull String query) throws IOException, ExtractionException {
@@ -368,17 +319,16 @@ public final class YouTubeBackend {
         List<VideoItem> out = new ArrayList<>();
         for (Object obj : rawPage.getItems()) {
             if (obj instanceof StreamInfoItem) {
-                VideoItem vi = mapStreamItem((StreamInfoItem) obj);
-                if (vi != null) out.add(vi);
+                out.add(mapStreamItem((StreamInfoItem) obj));
             }
         }
-        return createFeedPageResultFlexible(out, rawPage.getNextPage(), sqh);
+        return new FeedPageResult(out, sqh, rawPage.getNextPage());
     }
 
     public static FeedPageResult loadMorePage(@Nullable SearchQueryHandler qh, @Nullable Page nextPage)
             throws IOException, ExtractionException {
         if (nextPage == null) {
-            return createFeedPageResultFlexible(Collections.emptyList(), null, qh);
+            return new FeedPageResult(Collections.emptyList(), qh, null);
         }
         ensureInitialized(appContextRef);
         StreamingService yt = ServiceList.YouTube;
@@ -389,8 +339,7 @@ public final class YouTubeBackend {
             ListExtractor.InfoItemsPage<?> more = extractor.getPage(nextPage);
             for (Object obj : more.getItems()) {
                 if (obj instanceof StreamInfoItem) {
-                    VideoItem vi = mapStreamItem((StreamInfoItem) obj);
-                    if (vi != null) out.add(vi);
+                    out.add(mapStreamItem((StreamInfoItem) obj));
                 }
             }
             next = more.getNextPage();
@@ -400,21 +349,19 @@ public final class YouTubeBackend {
             ListExtractor.InfoItemsPage<?> more = extractor.getPage(nextPage);
             for (Object obj : more.getItems()) {
                 if (obj instanceof StreamInfoItem) {
-                    VideoItem vi = mapStreamItem((StreamInfoItem) obj);
-                    if (vi != null) out.add(vi);
+                    out.add(mapStreamItem((StreamInfoItem) obj));
                 }
             }
             next = more.getNextPage();
         }
-        return createFeedPageResultFlexible(out, next, qh);
+        return new FeedPageResult(out, qh, next);
     }
 
     public static List<String> fetchSearchSuggestions(@NonNull String query) {
         List<String> suggestions = new ArrayList<>();
         if (TextUtils.isEmpty(query)) return suggestions;
         try {
-            OkHttpClient client = sharedClient != null ? sharedClient
-                    : new OkHttpClient.Builder().connectTimeout(8, TimeUnit.SECONDS).readTimeout(10, TimeUnit.SECONDS).build();
+            OkHttpClient client = getHttpClient(appContextRef);
             String encoded = Uri.encode(query.trim());
             String url = "https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&q=" + encoded;
             Request req = new Request.Builder().url(url).build();
@@ -441,52 +388,118 @@ public final class YouTubeBackend {
         return StreamInfo.getInfo(ServiceList.YouTube, videoUrl);
     }
 
-    @Nullable
     public static StreamBundle loadStreamBundle(@NonNull String videoIdOrUrl) throws IOException, ExtractionException {
         ensureInitialized(appContextRef);
-        String url = videoIdOrUrl.startsWith("http")
-                ? videoIdOrUrl
-                : "https://www.youtube.com/watch?v=" + videoIdOrUrl;
+        String id = extractYouTubeVideoId(videoIdOrUrl);
+        String url = !TextUtils.isEmpty(id) && !videoIdOrUrl.startsWith("http")
+                ? "https://www.youtube.com/watch?v=" + id
+                : videoIdOrUrl;
         StreamInfo info = StreamInfo.getInfo(ServiceList.YouTube, url);
 
-        String bestVideo = "";
-        String bestMuxed = "";
-        if (info.getVideoStreams() != null) {
-            for (VideoStream vs : info.getVideoStreams()) {
-                if (!TextUtils.isEmpty(vs.getContent())) {
-                    if (TextUtils.isEmpty(bestVideo)) bestVideo = vs.getContent();
-                    if (!vs.isVideoOnly()) bestMuxed = vs.getContent();
-                }
+        String title = !TextUtils.isEmpty(info.getName()) ? info.getName() : "YouTube Video";
+        String channel = !TextUtils.isEmpty(info.getUploaderName()) ? info.getUploaderName() : "YouTube";
+        String avatar = pickAvatarUrl(info.getUploaderAvatars());
+        String viewsText = info.getViewCount() > 0 ? (formatCount(info.getViewCount()) + " views") : "";
+        String desc = extractDescription(info);
+        long dur = Math.max(0L, info.getDuration());
+        String thumb = pickBestThumbnailUrl(info.getThumbnails(), id);
+        String uploadDate = "";
+        try {
+            if (info.getUploadDate() != null && info.getUploadDate().date() != null) {
+                uploadDate = new SimpleDateFormat("dd MMM yyyy", Locale.US).format(info.getUploadDate().date().getTime());
             }
-        }
-        if (TextUtils.isEmpty(bestVideo)) bestVideo = url;
-        if (TextUtils.isEmpty(bestMuxed)) bestMuxed = bestVideo;
+        } catch (Throwable ignored) {}
 
-        String bestAudio = "";
+        String bestAudio = null;
+        String bestAudioM4a = null;
         if (info.getAudioStreams() != null) {
             for (AudioStream as : info.getAudioStreams()) {
-                if (!TextUtils.isEmpty(as.getContent())) {
-                    bestAudio = as.getContent();
-                    break;
+                if (as != null && !TextUtils.isEmpty(as.getContent())) {
+                    if (bestAudio == null) bestAudio = as.getContent();
+                    if (bestAudioM4a == null && as.getFormat() != null
+                            && as.getFormat().getSuffix() != null
+                            && as.getFormat().getSuffix().toLowerCase(Locale.ROOT).contains("m4a")) {
+                        bestAudioM4a = as.getContent();
+                    }
                 }
             }
         }
-        if (TextUtils.isEmpty(bestAudio)) bestAudio = bestVideo;
+        if (bestAudioM4a == null) bestAudioM4a = bestAudio;
 
-        List<SubtitlesStream> rawSubs = info.getSubtitles() != null ? info.getSubtitles() : Collections.emptyList();
-        String title = info.getName() != null ? info.getName() : "YouTube Video";
-        String uploader = info.getUploaderName() != null ? info.getUploaderName() : "";
+        List<QualityOption> qualities = new ArrayList<>();
+        String bestMuxed = null;
+        String bestHdVideo = null;
+        String bestHdLabel = "1080p";
+        int maxHeight = 0;
 
-        return createStreamBundleFlexible(
-                extractYouTubeVideoId(url),
+        if (!TextUtils.isEmpty(info.getHlsUrl())) {
+            qualities.add(new QualityOption("Live / HLS", 720, info.getHlsUrl(), null, true));
+        }
+
+        List<VideoStream> allVideoStreams = new ArrayList<>();
+        if (info.getVideoStreams() != null) allVideoStreams.addAll(info.getVideoStreams());
+        if (info.getVideoOnlyStreams() != null) allVideoStreams.addAll(info.getVideoOnlyStreams());
+
+        Collections.sort(allVideoStreams, (a, b) -> Integer.compare(b.getHeight(), a.getHeight()));
+
+        for (VideoStream vs : allVideoStreams) {
+            if (vs == null || TextUtils.isEmpty(vs.getContent())) continue;
+            int h = Math.max(0, vs.getHeight());
+            String qLabel = h > 0 ? (h + "p" + (vs.isVideoOnly() ? "" : " (MP4)")) : "Stream";
+            String pairAudio = vs.isVideoOnly() ? bestAudio : null;
+            qualities.add(new QualityOption(qLabel, h, vs.getContent(), pairAudio, false));
+
+            if (!vs.isVideoOnly() && bestMuxed == null) {
+                bestMuxed = vs.getContent();
+            }
+            if (h >= maxHeight) {
+                maxHeight = h;
+                bestHdVideo = vs.getContent();
+                if (h > 0) bestHdLabel = h + "p";
+            }
+        }
+
+        if (qualities.isEmpty() && !TextUtils.isEmpty(bestAudio)) {
+            qualities.add(new QualityOption("Audio Stream", 0, bestAudio, null, false));
+        }
+
+        List<SubtitleOption> subs = new ArrayList<>();
+        if (info.getSubtitles() != null) {
+            for (SubtitlesStream s : info.getSubtitles()) {
+                if (s != null && !TextUtils.isEmpty(s.getContent())) {
+                    String tag = !TextUtils.isEmpty(s.getLanguageTag()) ? s.getLanguageTag() : "CC";
+                    subs.add(new SubtitleOption(tag, s.getContent()));
+                }
+            }
+        }
+
+        List<VideoItem> related = new ArrayList<>();
+        if (info.getRelatedItems() != null) {
+            for (InfoItem rel : info.getRelatedItems()) {
+                if (rel instanceof StreamInfoItem) {
+                    related.add(mapStreamItem((StreamInfoItem) rel));
+                }
+            }
+        }
+
+        VideoItem histItem = new VideoItem(id, url, title, channel, thumb, avatar, dur, info.getViewCount(), uploadDate, 0L);
+
+        return new StreamBundle(
                 title,
-                uploader,
-                bestVideo,
+                channel,
+                avatar,
+                viewsText,
+                desc,
+                dur,
+                qualities,
                 bestAudio,
+                subs,
+                related,
+                bestHdVideo,
+                bestHdLabel,
                 bestMuxed,
-                bestAudio,
-                extractDescription(info),
-                rawSubs
+                bestAudioM4a,
+                histItem
         );
     }
 
@@ -495,30 +508,14 @@ public final class YouTubeBackend {
     }
 
     public static String[] fetchDislikeStats(@NonNull String videoId) {
-        return new String[]{"N/A", "0"};
+        return null;
     }
 
-    public static List<SubtitleCue> fetchAndParseVtt(@Nullable Object captionSource) {
+    public static List<SubtitleCue> fetchAndParseVtt(@Nullable String captionUrl) {
         List<SubtitleCue> cues = new ArrayList<>();
-        String captionUrl = null;
-        if (captionSource instanceof String) {
-            captionUrl = (String) captionSource;
-        } else if (captionSource != null) {
-            for (String fn : new String[]{"url", "captionUrl", "uri"}) {
-                try {
-                    Field f = captionSource.getClass().getField(fn);
-                    Object val = f.get(captionSource);
-                    if (val instanceof String && !TextUtils.isEmpty((String) val)) {
-                        captionUrl = (String) val;
-                        break;
-                    }
-                } catch (Throwable ignored) {}
-            }
-        }
         if (TextUtils.isEmpty(captionUrl)) return cues;
         try {
-            OkHttpClient client = sharedClient != null ? sharedClient
-                    : new OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS).build();
+            OkHttpClient client = getHttpClient(appContextRef);
             Request req = new Request.Builder().url(captionUrl).build();
             try (Response resp = client.newCall(req).execute()) {
                 if (!resp.isSuccessful() || resp.body() == null) return cues;
@@ -658,7 +655,7 @@ public final class YouTubeBackend {
             return;
         }
         try {
-            onProg.onProgress("Downloading HD media...", 25);
+            onProg.onProgress("Downloading HD media...", 0.25f);
             OkHttpClient client = getHttpClient(context);
             Request req = new Request.Builder().url(targetUrl).build();
             File dlDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
@@ -680,16 +677,17 @@ public final class YouTubeBackend {
                         fos.write(buf, 0, n);
                         readSoFar += n;
                         if (total > 0) {
-                            int pct = (int) Math.min(99L, (readSoFar * 100L) / total);
-                            onProg.onProgress("Downloading HD (" + pct + "%)", pct);
+                            float pct = Math.min(0.99f, (float) readSoFar / (float) total);
+                            onProg.onProgress("Downloading HD (" + (int) (pct * 100f) + "%)", pct);
                         }
                     }
                     fos.flush();
                 }
             }
-            onProg.onProgress("Completed", 100);
+            onProg.onProgress(null, 1.0f);
             onDone.onSuccess(outName);
         } catch (Throwable t) {
+            onProg.onProgress(null, 0f);
             onErr.onError(friendlyErrorMessage(context, t));
         }
     }
