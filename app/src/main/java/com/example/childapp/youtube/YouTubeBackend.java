@@ -239,10 +239,6 @@ public final class YouTubeBackend {
     private static String formatDateWrapper(@Nullable StreamInfoItem item) {
         if (item == null || item.getUploadDate() == null) return "";
         try {
-            String textual = item.getUploadDate().textualUploadDate();
-            if (!TextUtils.isEmpty(textual)) return textual;
-        } catch (Throwable ignored) {}
-        try {
             if (item.getUploadDate().date() != null) {
                 SimpleDateFormat sdf = new SimpleDateFormat("dd MMM yyyy", Locale.US);
                 return sdf.format(item.getUploadDate().date().getTime());
